@@ -99,6 +99,9 @@ const editCount = (t) => Object.values(t.edits).reduce((n, l) => n + l.length, 0
 
 function applyEdits(t) {
   const e = t.edits;
+  // bird numbers that are not in the current list (e.g. a backup made with another list) are dropped
+  t.base.species = t.base.species.filter((id) => master.species.has(id));
+  e.addedSpecies = e.addedSpecies.filter((id) => master.species.has(id));
   t.base.families = [];   // family ticks were removed from the game
   const removedSp = new Set(e.removedSpecies);
   const removedFam = new Set(e.removedFamilies);
@@ -122,6 +125,9 @@ function placeOf(item) {
 }
 const placeText = (p) => (p && p.x !== null && p.y !== null ? `LKS-94: X ${p.x}, Y ${p.y}` : 'vieta nepažymėta');
 
+// Teams are stored by name; "constructor", "__proto__" and the like must not hit built-in properties.
+const teamKey = (name) => { const k = norm(name); return k in Object.prototype ? `~${k}` : k; };
+
 function sanitizeStored(stored) {
   const out = {};
   const list = (v) => (Array.isArray(v) ? v : []);
@@ -129,13 +135,14 @@ function sanitizeStored(stored) {
     if (!t || typeof t.name !== 'string') continue;
     const b = t.base || t;   // teams saved before corrections existed keep their numbers as the base
     const e = t.edits || {};
-    out[k] = {
-      key: k, name: t.name, exportedAt: t.exportedAt ?? null, importedAt: t.importedAt ?? 0, fileName: t.fileName || '',
+    const key = teamKey(t.name);
+    out[key] = {
+      key, name: t.name, exportedAt: t.exportedAt ?? null, importedAt: t.importedAt ?? 0, fileName: t.fileName || '',
       base: { species: list(b.species), families: list(b.families), custom: list(b.custom), loc: b.loc && typeof b.loc === 'object' ? b.loc : {} },
       edits: { addedSpecies: list(e.addedSpecies), removedSpecies: list(e.removedSpecies), removedFamilies: list(e.removedFamilies), removedCustom: list(e.removedCustom) },
       species: [], families: [], custom: [], warnings: list(t.warnings),
     };
-    applyEdits(out[k]);
+    applyEdits(out[key]);
   }
   return out;
 }
@@ -247,7 +254,7 @@ async function importFiles(fileList) {
   for (const file of files) {
     try {
       const parsed = parseSubmission(await readSubmission(file));
-      const key = norm(parsed.name);
+      const key = teamKey(parsed.name);
       const existing = teams[key];
       const when = parsed.exportedAt ?? file.lastModified ?? Date.now();
       if (existing && existing.exportedAt && when < existing.exportedAt) {
@@ -256,6 +263,13 @@ async function importFiles(fileList) {
       }
       if (existing && existing.name !== parsed.name) {
         lines.push({ level: 'warn', file: file.name, text: `Pavadinimas „${parsed.name}“ sutapo su jau esama komanda „${existing.name}“ (didžiosios raidės ir diakritikai nesvarbūs) – duomenys pakeisti` });
+      }
+      // A different file under an existing name may be another team with the same name: ask first.
+      const incoming = JSON.stringify([parsed.species, parsed.custom, parsed.loc]);
+      if (existing && incoming !== JSON.stringify([existing.base.species, existing.base.custom, existing.base.loc || {}])
+        && !window.confirm(`Komanda „${existing.name}“ jau įkelta.\n\nPakeisti jos duomenis failu „${file.name}“?\n\nJei tai kita komanda tuo pačiu pavadinimu, spauskite „Atšaukti“.`)) {
+        lines.push({ level: 'warn', file: file.name, text: `Praleista: ${parsed.name} – tokia komanda jau įkelta` });
+        continue;
       }
       teams[key] = {
         key, name: parsed.name, exportedAt: when, importedAt: existing?.importedAt || Date.now(), fileName: file.name,
@@ -392,13 +406,15 @@ function renderTeams() {
   wrap.replaceChildren(table);
 }
 
+// A leading = + - @ would make Excel treat a cell as a formula.
+const csvCell = (v) => `"${String(v).replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
+
 function exportCsv() {
   const ranked = rankFinal(Object.values(teams).map((t) => ({ t, key: t.key, name: t.name, score: teamTotal(t) })));
   if (!ranked.length) { toast('Nėra ką eksportuoti'); return; }
-  const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
   const rows = [['Vieta', 'Komanda', 'Iš viso', 'Rūšys', 'Gentys', 'Retumo taškai', 'Įkelta']];
   for (const r of ranked) rows.push([r.place, r.t.name, r.score, r.t.species.length, r.t.custom.length, r.rarity, fmtTime(r.t.importedAt)]);
-  const csv = '﻿' + rows.map((r) => r.map(esc).join(';')).join('\r\n');
+  const csv = '﻿' + rows.map((r) => r.map(csvCell).join(';')).join('\r\n');
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'lyderiu-lentele.csv');
   toast('Išsaugota: lyderiu-lentele.csv');
 }
@@ -416,8 +432,7 @@ function exportPlaces() {
     for (const c of t.custom) add('Gentis', c.name, '', `own:${norm(c.name)}`);
   }
   if (rows.length === 1) { toast('Nėra ką eksportuoti'); return; }
-  const esc = (v) => `"${String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
-  const csv = '\ufeff' + rows.map((r) => r.map(esc).join(';')).join('\r\n');
+  const csv = '\ufeff' + rows.map((r) => r.map(csvCell).join(';')).join('\r\n');
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'radimvietes.csv');
   toast('Išsaugota: radimvietes.csv');
 }
