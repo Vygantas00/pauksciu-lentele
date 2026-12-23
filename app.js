@@ -909,37 +909,63 @@ function checkedSpecies() {
 // Two text files: the numbered list of all checked species, and every team with its birds.
 function exportBirdList() {
   const birds = checkedSpecies();
-  if (!birds.length) { toast('Nėra pažymėtų rūšių'); return; }
+  if (!birds.length && !Object.keys(teams).length) { toast('Nėra pažymėtų rūšių'); return; }
   const txt = (lines) => new Blob(['\ufeff' + lines.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' });
   downloadBlob(txt(birds.map((b, i) => `${i + 1}. ${b.lt} (${b.la})`)), 'pastebetos-rusys.txt');
   // Browsers want a short pause between automatic downloads.
-  setTimeout(() => downloadBlob(txt(teamBirdLines()), 'komandu-rusys.txt'), 500);
-  toast('Išsaugota: pastebetos-rusys.txt ir komandu-rusys.txt');
+  setTimeout(async () => downloadBlob(await teamFilesZip(), 'komandu-failai.zip'), 500);
+  toast('Išsaugota: pastebetos-rusys.txt ir komandu-failai.zip');
 }
 
-// Every team in the order of the final standings (same as the leaderboard), each with its birds in Excel order.
-function teamBirdLines() {
-  const ranked = rankFinal(Object.values(teams).map((t) => ({ t, key: t.key, name: t.name, score: teamTotal(t) })));
-  const lines = [];
-  for (const r of ranked) {
-    const t = r.t;
-    const parts = [`${t.species.length} ${plural(t.species.length, 'rūšis', 'rūšys', 'rūšių')}`];
-    if (t.families.length) parts.push(`${t.families.length} ${plural(t.families.length, 'šeima', 'šeimos', 'šeimų')}`);
-    if (t.custom.length) parts.push(`${t.custom.length} ${plural(t.custom.length, 'pridėta', 'pridėtos', 'pridėtų')}`);
-    lines.push(`${r.place}. ${t.name} – ${r.score}${parts.length > 1 ? ` (${parts.join(', ')})` : ''}`);
-    const sp = [...t.species].map((id) => master.species.get(id)).sort((a, b) => a.idx - b.idx);
-    sp.forEach((b, i) => lines.push(`    ${i + 1}. ${b.lt} (${b.la})`));
-    if (t.families.length) {
-      lines.push('    Šeimos:');
-      t.families.forEach((k) => lines.push(`      ${master.families.get(k).name}`));
-    }
-    if (t.custom.length) {
-      lines.push('    Pridėtos rūšys:');
-      t.custom.forEach((c) => lines.push(`      ${c.name}`));
-    }
-    lines.push('');
-  }
-  return lines;
+// One Excel file per team for entering into SRIS: the coordinates are one text cell, "X, Y".
+const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+const NS = 'http://schemas.openxmlformats.org';
+function teamSheet(t) {
+  const birds = [
+    ...t.species.map((id) => master.species.get(id)).sort((a, b) => a.idx - b.idx).map((s) => [s.lt, s.la, s.id]),
+    ...t.families.map((k) => [`Šeima ${master.families.get(k).name}`, '', k]),
+    ...t.custom.map((c) => [c.name, 'pridėta komandos', `own:${norm(c.name)}`]),
+  ];
+  const rows = [['Nr.', 'Paukštis', 'Lotyniškas pavadinimas', 'LKS koordinatės', 'Pažymėta']];
+  birds.forEach(([name, latin, key], i) => {
+    const p = (t.base.loc || {})[key] || {};
+    rows.push([i + 1, name, latin, Number.isFinite(p.x) && Number.isFinite(p.y) ? `${p.x}, ${p.y}` : '', p.seenAt ? fmtDate(p.seenAt) : '']);
+  });
+  const xml = (v) => String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const cell = (v, r, c) => {
+    const at = `r="${'ABCDE'[c]}${r + 1}"${r === 0 ? ' s="1"' : ''}`;
+    return typeof v === 'number' ? `<c ${at}><v>${v}</v></c>` : `<c ${at} t="inlineStr"><is><t>${xml(v)}</t></is></c>`;
+  };
+  const data = rows.map((row, r) => `<row r="${r + 1}">${row.map((v, c) => cell(v, r, c)).join('')}</row>`).join('');
+  const cols = [6, 34, 30, 20, 18].map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
+  return `${XML_HEAD}<worksheet xmlns="${NS}/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols}</cols><sheetData>${data}</sheetData></worksheet>`;
+}
+
+function teamWorkbook(t) {
+  const enc = new TextEncoder();
+  const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  const rel = `${NS}/officeDocument/2006/relationships`;
+  const parts = {
+    '[Content_Types].xml': `<Types xmlns="${NS}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/></Types>`,
+    '_rels/.rels': `<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml': `<workbook xmlns="${NS}/spreadsheetml/2006/main" xmlns:r="${rel}"><sheets><sheet name="Radiniai" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/></Relationships>`,
+    'xl/styles.xml': `<styleSheet xmlns="${NS}/spreadsheetml/2006/main"><fonts count="2"><font><sz val="12"/><name val="Calibri"/></font><font><b/><sz val="12"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>`,
+    'xl/worksheets/sheet1.xml': null,
+  };
+  return Zip.create(Object.entries(parts).map(([name, body]) => ({ name, data: enc.encode(body === null ? teamSheet(t) : XML_HEAD + body) })));
+}
+
+async function teamFilesZip() {
+  const used = new Set();
+  const files = await Promise.all(Object.values(teams).map(async (t) => {
+    const base = t.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^[. ]+|[. ]+$/g, '').slice(0, 60) || 'komanda';
+    let name = base;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+    used.add(name.toLowerCase());
+    return { name: `${name}.xlsx`, data: new Uint8Array(await teamWorkbook(t).arrayBuffer()) };
+  }));
+  return Zip.create(files);
 }
 
 let statsMap = false;   // Statistika shows either the species list or the map
