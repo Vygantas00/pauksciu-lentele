@@ -1,7 +1,7 @@
 'use strict';
 
 // Bump CACHE when any app file changes so browsers pick up the new version.
-const CACHE = 'leaderboard-v44';
+const CACHE = 'leaderboard-v45';
 const FILES = [
   './',
   'index.html',
@@ -12,6 +12,7 @@ const FILES = [
   'data/map.json',
   'manifest.webmanifest',
   'data/species.json',
+  'data/rarity.json',
   'images/background.jpg',
   'icons/icon-192.png',
   'icons/icon-512.png',

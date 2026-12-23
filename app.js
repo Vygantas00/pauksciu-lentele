@@ -149,26 +149,20 @@ function rank(items) {
 }
 
 // Number of list species that only this team found (own added birds and families are not counted).
-function uniqueCounts() {
-  const owners = new Map();
-  for (const t of Object.values(teams)) for (const id of t.species) owners.set(id, (owners.get(id) || 0) + 1);
-  const out = new Map();
-  for (const t of Object.values(teams)) out.set(t.key, t.species.filter((id) => owners.get(id) === 1).length);
-  return out;
-}
+// Tie-break only, never shown to the teams: rarer species are worth more (data/rarity.json, 1-3).
+let rarity = {};
+const rarityPoints = (t) => t.species.reduce((n, id) => n + (rarity[id] || 1), 0);
 
 // Final standings (used in the final stage and in the exports). Equal totals are separated by
-//   1. the number of species only that team found (more goes first), then
-//   2. the time the team exported its file (earlier goes first).
-// Teams still equal after that (same export time) share a place and are ordered by name. Places are not skipped.
+//   1. rarity points of the species found (more goes first; never shown), then
+//   2. the time the team was first imported (earlier goes first). Places are never shared.
 function rankFinal(items) {
-  const uniq = uniqueCounts();
   items.forEach((it) => {
-    it.unique = uniq.get(it.key) ?? 0;
+    it.rarity = teams[it.key] ? rarityPoints(teams[it.key]) : 0;
     it.imported = teams[it.key]?.importedAt ?? Infinity;       // first import: teams back at base earlier win the tie
   });
   const sorted = [...items].sort((a, b) =>
-    b.score - a.score || b.unique - a.unique || a.imported - b.imported || collator.compare(a.name, b.name));
+    b.score - a.score || b.rarity - a.rarity || a.imported - b.imported || collator.compare(a.name, b.name));
   sorted.forEach((it, i) => { it.place = i + 1; });      // no shared places in the final order
   return sorted;
 }
@@ -410,8 +404,8 @@ function exportCsv() {
   const ranked = rankFinal(Object.values(teams).map((t) => ({ t, key: t.key, name: t.name, score: teamTotal(t) })));
   if (!ranked.length) { toast('Nėra ką eksportuoti'); return; }
   const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const rows = [['Vieta', 'Komanda', 'Iš viso', 'Rūšys', 'Šeimos', 'Pridėtos', 'Unikalios rūšys', 'Įkelta']];
-  for (const r of ranked) rows.push([r.place, r.t.name, r.score, r.t.species.length, r.t.families.length, r.t.custom.length, r.unique, fmtTime(r.t.importedAt)]);
+  const rows = [['Vieta', 'Komanda', 'Iš viso', 'Rūšys', 'Šeimos', 'Pridėtos', 'Retumo taškai', 'Įkelta']];
+  for (const r of ranked) rows.push([r.place, r.t.name, r.score, r.t.species.length, r.t.families.length, r.t.custom.length, r.rarity, fmtTime(r.t.importedAt)]);
   const csv = '﻿' + rows.map((r) => r.map(esc).join(';')).join('\r\n');
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'lyderiu-lentele.csv');
   toast('Išsaugota: lyderiu-lentele.csv');
@@ -1120,7 +1114,10 @@ function init(data) {
   rebuildBoard();
 }
 
-fetch('data/species.json').then((r) => r.json()).then(init);
+Promise.all([
+  fetch('data/species.json').then((r) => r.json()),
+  fetch('data/rarity.json').then((r) => r.json()).catch(() => ({})),   // without it every species is worth 1
+]).then(([data, points]) => { rarity = points; init(data); });
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
