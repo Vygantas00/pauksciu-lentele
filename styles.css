@@ -381,3 +381,5 @@ body.fs .fs-hint { display: block; }
 .help-panel dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 28px; margin: 0 0 22px; font: 17px var(--sans); }
 .help-panel dt { font-weight: 600; color: var(--accent); }
 .help-panel dd { margin: 0; }
+
+.adj-place { display: block; font: 12px var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }

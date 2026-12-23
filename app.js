@@ -108,6 +108,16 @@ function applyEdits(t) {
   t.custom = t.base.custom.filter((c) => !removedCus.has(norm(c.name)));
 }
 
+// Where and when each find was made (keys: species id, family key, "own:<name>").
+// x = northing, y = easting in LKS-94, as sent by the phone app.
+function placeOf(item) {
+  const num = (v) => (Number.isFinite(v) ? v : null);
+  if (!item || typeof item !== 'object') return null;
+  const p = { seenAt: Date.parse(item.seenAt) || null, x: num(item.x), y: num(item.y), lat: num(item.lat), lon: num(item.lon) };
+  return p.seenAt || p.x !== null ? p : null;
+}
+const placeText = (p) => (p && p.x !== null && p.y !== null ? `LKS-94: X ${p.x}, Y ${p.y}` : 'vieta nepažymėta');
+
 function sanitizeStored(stored) {
   const out = {};
   const list = (v) => (Array.isArray(v) ? v : []);
@@ -117,7 +127,7 @@ function sanitizeStored(stored) {
     const e = t.edits || {};
     out[k] = {
       key: k, name: t.name, exportedAt: t.exportedAt ?? null, importedAt: t.importedAt ?? 0, fileName: t.fileName || '',
-      base: { species: list(b.species), families: list(b.families), custom: list(b.custom) },
+      base: { species: list(b.species), families: list(b.families), custom: list(b.custom), loc: b.loc && typeof b.loc === 'object' ? b.loc : {} },
       edits: { addedSpecies: list(e.addedSpecies), removedSpecies: list(e.removedSpecies), removedFamilies: list(e.removedFamilies), removedCustom: list(e.removedCustom) },
       species: [], families: [], custom: [], warnings: list(t.warnings),
     };
@@ -238,7 +248,14 @@ function parseSubmission(data) {
     custom.push({ name: nm });
   }
 
-  return { name, exportedAt, species: speciesKept, families, custom, warnings };
+  const loc = {};
+  const keep = (key, item) => { const p = placeOf(item); if (p) loc[key] = p; };
+  const items = (v) => (Array.isArray(v) ? v.filter((i) => i && typeof i === 'object') : []);
+  for (const s of items(data.species)) keep(String(s.id), s);
+  for (const f of items(data.families)) keep(String(f.key), f);
+  for (const c of items(data.custom)) keep(`own:${norm(String(c.name).replace(/\s+/g, ' ').trim().slice(0, 60))}`, c);
+
+  return { name, exportedAt, species: speciesKept, families, custom, loc, warnings };
 }
 
 async function importFiles(fileList) {
@@ -260,7 +277,7 @@ async function importFiles(fileList) {
       }
       teams[key] = {
         key, name: parsed.name, exportedAt: when, importedAt: Date.now(), fileName: file.name,
-        base: { species: parsed.species, families: parsed.families, custom: parsed.custom },
+        base: { species: parsed.species, families: parsed.families, custom: parsed.custom, loc: parsed.loc },
         edits: existing ? existing.edits : emptyEdits(),       // the organiser's corrections stay on top of the new file
         species: [], families: [], custom: [], warnings: parsed.warnings,
       };
@@ -378,6 +395,29 @@ function exportCsv() {
   const csv = '﻿' + rows.map((r) => r.map(esc).join(';')).join('\r\n');
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'lyderiu-lentele.csv');
   toast('Išsaugota: lyderiu-lentele.csv');
+}
+
+// One line per find with its location, for entering into SRIS after the event.
+function exportPlaces() {
+  const rows = [['Komanda', 'Tipas', 'Pavadinimas', 'Lotyniškas pavadinimas', 'X (LKS-94)', 'Y (LKS-94)', 'Platuma', 'Ilguma', 'Pažymėta']];
+  for (const t of Object.values(teams).sort((a, b) => collator.compare(a.name, b.name))) {
+    const add = (type, name, latin, key) => {
+      const p = (t.base.loc || {})[key] || {};
+      rows.push([t.name, type, name, latin, p.x ?? '', p.y ?? '', p.lat ?? '', p.lon ?? '', p.seenAt ? fmtDate(p.seenAt) : '']);
+    };
+    for (const s of t.species.map((id) => master.species.get(id)).sort((a, b) => a.idx - b.idx)) add('Rūšis', s.lt, s.la, s.id);
+    for (const k of t.families) add('Šeima', master.families.get(k).name, '', k);
+    for (const c of t.custom) add('Pridėta', c.name, '', `own:${norm(c.name)}`);
+  }
+  if (rows.length === 1) { toast('Nėra ką eksportuoti'); return; }
+  const esc = (v) => `"${String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
+  const csv = '\ufeff' + rows.map((r) => r.map(esc).join(';')).join('\r\n');
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'radimvietes.csv');
+  toast('Išsaugota: radimvietes.csv');
+}
+function fmtDate(ms) {
+  const d = new Date(ms), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 // ---------------------------------------------------------------- undo snapshots and backup file
@@ -507,13 +547,14 @@ function suggestionsFor(t, query) {
   return hits.slice(0, 8).map((h) => h.sp);
 }
 
-function birdRow(name, latin, tagText, tagClass, onRemove) {
+function birdRow(name, latin, tagText, tagClass, onRemove, place) {
   const row = el('div', 'adj-row');
   const bird = el('span', 'adj-bird');
   const lt = el('span', 'adj-lt', name);
   if (tagText) lt.append(el('span', `tag ${tagClass}`, tagText));
   bird.append(lt);
   if (latin) bird.append(el('span', 'adj-la', latin));
+  bird.append(el('span', 'adj-place', placeText(place)));
   const rm = el('button', 'btn ghost danger small', 'Pašalinti');
   rm.type = 'button';
   rm.addEventListener('click', onRemove);
@@ -561,17 +602,18 @@ function teamBody(t) {
   const body = el('div', 'adj-body');
   body.append(addField(t));
   const list = el('div', 'adj-list');
+  const at = (key) => (t.base.loc || {})[key];
   const added = new Set(t.edits.addedSpecies);
   const spIds = [...t.species].sort((x, y) => master.species.get(x).idx - master.species.get(y).idx);
   for (const id of spIds.filter((i) => added.has(i))) {
     const s = master.species.get(id);
-    list.append(birdRow(s.lt, s.la, 'Papildyta', 'org', () => removeSpecies(t, id)));
+    list.append(birdRow(s.lt, s.la, 'Papildyta', 'org', () => removeSpecies(t, id), at(id)));
   }
-  for (const c of t.custom) list.append(birdRow(c.name, '', 'Pridėta', 'own', () => removeCustom(t, c.name)));
-  for (const k of t.families) list.append(birdRow(master.families.get(k).name, '', 'Šeima', 'fam', () => removeFamily(t, k)));
+  for (const c of t.custom) list.append(birdRow(c.name, '', 'Pridėta', 'own', () => removeCustom(t, c.name), at(`own:${norm(c.name)}`)));
+  for (const k of t.families) list.append(birdRow(master.families.get(k).name, '', 'Šeima', 'fam', () => removeFamily(t, k), at(k)));
   for (const id of spIds.filter((i) => !added.has(i))) {
     const s = master.species.get(id);
-    list.append(birdRow(s.lt, s.la, '', '', () => removeSpecies(t, id)));
+    list.append(birdRow(s.lt, s.la, '', '', () => removeSpecies(t, id), at(id)));
   }
   if (!list.children.length) list.append(el('p', 'adj-empty', 'Šiai komandai nepažymėtas nė vienas paukštis'));
   body.append(list);
@@ -1015,6 +1057,7 @@ function init(data) {
   $('pickBtn').addEventListener('click', () => $('fileInput').click());
   $('fileInput').addEventListener('change', (e) => { importFiles(e.target.files); e.target.value = ''; });
   $('csvBtn').addEventListener('click', exportCsv);
+  $('placesBtn').addEventListener('click', exportPlaces);
   // The numbers on this page are blurred every time the app opens, so teams can't read them off the screen.
   document.body.classList.add('numbers-hidden');
   $('blurBtn').addEventListener('click', () => {
