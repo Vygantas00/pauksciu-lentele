@@ -396,3 +396,5 @@ body.fs .fs-hint { display: block; }
 .map-pop[hidden] { display: none; }
 .map-pop strong { font: 600 17px var(--serif); }
 .map-credit { position: absolute; right: 6px; bottom: 6px; font-size: 11px; background: #fffdf6cc; padding: 2px 6px; border-radius: 5px; }
+
+.time-input { font: 14px var(--sans); padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }

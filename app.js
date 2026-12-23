@@ -165,16 +165,11 @@ function rankFinal(items) {
   const uniq = uniqueCounts();
   items.forEach((it) => {
     it.unique = uniq.get(it.key) ?? 0;
-    it.exported = teams[it.key]?.exportedAt ?? Infinity;       // no export time = counts as the latest
+    it.imported = teams[it.key]?.importedAt ?? Infinity;       // first import: teams back at base earlier win the tie
   });
   const sorted = [...items].sort((a, b) =>
-    b.score - a.score || b.unique - a.unique || (a.exported === b.exported ? 0 : a.exported < b.exported ? -1 : 1) || collator.compare(a.name, b.name));
-  let place = 1;
-  sorted.forEach((it, i) => {
-    const p = sorted[i - 1];
-    if (i > 0 && (it.score !== p.score || it.unique !== p.unique || it.exported !== p.exported)) place++;
-    it.place = place;
-  });
+    b.score - a.score || b.unique - a.unique || a.imported - b.imported || collator.compare(a.name, b.name));
+  sorted.forEach((it, i) => { it.place = i + 1; });      // no shared places in the final order
   return sorted;
 }
 
@@ -276,7 +271,7 @@ async function importFiles(fileList) {
         lines.push({ level: 'warn', file: file.name, text: `Pavadinimas „${parsed.name}“ sutapo su jau esama komanda „${existing.name}“ (didžiosios raidės ir diakritikai nesvarbūs) – duomenys pakeisti` });
       }
       teams[key] = {
-        key, name: parsed.name, exportedAt: when, importedAt: Date.now(), fileName: file.name,
+        key, name: parsed.name, exportedAt: when, importedAt: existing?.importedAt || Date.now(), fileName: file.name,
         base: { species: parsed.species, families: parsed.families, custom: parsed.custom, loc: parsed.loc },
         edits: existing ? existing.edits : emptyEdits(),       // the organiser's corrections stay on top of the new file
         species: [], families: [], custom: [], warnings: parsed.warnings,
@@ -325,6 +320,31 @@ function fmtTime(ms) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+// The tie-break time. Filled in at first import; the organiser can type a different one.
+function timeCell(t) {
+  const td = el('td');
+  const input = el('input', 'time-input');
+  input.type = 'datetime-local';
+  input.step = '1';   // seconds, so two teams never end up with the same time
+  input.setAttribute('aria-label', `Įkėlimo laikas: ${t.name}`);
+  const pad = (n) => String(n).padStart(2, '0');
+  const local = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+  if (t.importedAt) input.value = local(t.importedAt);
+  // saved when the field is left (or Enter), so half-typed values are never applied
+  const commit = () => {
+    const ms = new Date(input.value).getTime();
+    if (Number.isNaN(ms) || (t.importedAt && ms === new Date(local(t.importedAt)).getTime())) return;
+    const was = t.importedAt;
+    const apply = (v) => { t.importedAt = v; save(TEAMS_KEY, teams); renderTeams(); rebuildBoard(); };
+    apply(ms);
+    toast(`Laikas pakeistas: ${t.name}`, () => apply(was));
+  };
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+  td.append(input);
+  return td;
+}
+
 function renderTeams() {
   const list = Object.values(teams).sort((a, b) => collator.compare(a.name, b.name));
   $('teamCount').textContent = list.length ? `(${list.length})` : '';
@@ -335,7 +355,7 @@ function renderTeams() {
   }
   const table = el('table', 'teams-table');
   const head = el('tr');
-  [['Komanda', ''], ['Iš viso', 'num'], ['Rūšys', 'num'], ['Šeimos', 'num'], ['Pridėtos', 'num'], ['Eksportuota', ''], ['Failas', ''], ['', '']]
+  [['Komanda', ''], ['Iš viso', 'num'], ['Rūšys', 'num'], ['Šeimos', 'num'], ['Pridėtos', 'num'], ['Įkelta', ''], ['Failas', ''], ['', '']]
     .forEach(([t, c]) => head.append(el('th', c, t)));
   const thead = el('thead');
   thead.append(head);
@@ -366,7 +386,7 @@ function renderTeams() {
       el('td', 'num secret', String(t.species.length)),
       el('td', 'num secret', String(t.families.length)),
       el('td', 'num secret', String(t.custom.length)),
-      el('td', '', fmtTime(t.exportedAt)),
+      timeCell(t),
       el('td', 'file', t.fileName));
     const rm = el('button', 'rm', '✕');
     rm.type = 'button';
@@ -390,8 +410,8 @@ function exportCsv() {
   const ranked = rankFinal(Object.values(teams).map((t) => ({ t, key: t.key, name: t.name, score: teamTotal(t) })));
   if (!ranked.length) { toast('Nėra ką eksportuoti'); return; }
   const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const rows = [['Vieta', 'Komanda', 'Iš viso', 'Rūšys', 'Šeimos', 'Pridėtos', 'Unikalios rūšys', 'Eksportuota']];
-  for (const r of ranked) rows.push([r.place, r.t.name, r.score, r.t.species.length, r.t.families.length, r.t.custom.length, r.unique, fmtTime(r.t.exportedAt)]);
+  const rows = [['Vieta', 'Komanda', 'Iš viso', 'Rūšys', 'Šeimos', 'Pridėtos', 'Unikalios rūšys', 'Įkelta']];
+  for (const r of ranked) rows.push([r.place, r.t.name, r.score, r.t.species.length, r.t.families.length, r.t.custom.length, r.unique, fmtTime(r.t.importedAt)]);
   const csv = '﻿' + rows.map((r) => r.map(esc).join(';')).join('\r\n');
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'lyderiu-lentele.csv');
   toast('Išsaugota: lyderiu-lentele.csv');
