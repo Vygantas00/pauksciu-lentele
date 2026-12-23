@@ -64,7 +64,8 @@ function toast(message, onUndo) {
 }
 
 // ---------------------------------------------------------------- master species list
-const master = { species: new Map(), families: new Map(), known: new Set() };
+const master = { species: new Map(), families: new Map(), known: new Set(), genera: new Map() };
+const genusOf = (id) => master.species.get(id).la.trim().split(/\s+/)[0];
 
 function indexMaster(data) {
   let sIdx = 0;
@@ -79,6 +80,7 @@ function indexMaster(data) {
           master.species.set(sp.id, { ...sp, idx: sIdx++, nlt: norm(sp.lt), nla: norm(sp.la), family: `${prefix}:${o.name}:${f.name}` });
           master.known.add(norm(sp.lt));
           master.known.add(norm(sp.la));
+          if (prefix === 'm') master.genera.set(norm(sp.la.trim().split(/\s+/)[0]), sp.la.trim().split(/\s+/)[0]);
         }
       }
     }
@@ -97,7 +99,7 @@ const editCount = (t) => Object.values(t.edits).reduce((n, l) => n + l.length, 0
 
 function applyEdits(t) {
   const e = t.edits;
-  t.base.families = t.base.families.filter((k) => master.families.has(k));   // groups can change with a new list
+  t.base.families = [];   // family ticks were removed from the game
   const removedSp = new Set(e.removedSpecies);
   const removedFam = new Set(e.removedFamilies);
   const removedCus = new Set(e.removedCustom);
@@ -107,6 +109,7 @@ function applyEdits(t) {
   // same rule as on the phone: species inside a ticked family are not counted
   t.species = species.filter((id) => !t.families.some((k) => master.families.get(k).ids.has(id)));
   t.custom = t.base.custom.filter((c) => !removedCus.has(norm(c.name)));
+  t.species = t.species.filter((id) => !t.custom.some((c) => c.name === genusOf(id)));
 }
 
 // Where and when each find was made (keys: species id, family key, "own:<name>").
@@ -209,24 +212,8 @@ function parseSubmission(data) {
   if (unknownSp) warnings.push(`${unknownSp} nežinomų rūšių numerių ignoruota`);
   if (dupSp) warnings.push(`${dupSp} pasikartojančių rūšių ignoruota`);
 
-  const families = [];
-  let unknownFam = 0;
-  for (const f of Array.isArray(data.families) ? data.families : []) {
-    const key = String(f && typeof f === 'object' ? f.key : f);
-    const info = master.families.get(key);
-    if (!info || !info.tickable) { unknownFam++; continue; }
-    if (!families.includes(key)) families.push(key);
-  }
-  if (unknownFam) warnings.push(`${unknownFam} nežinomų šeimų ignoruota`);
-
-  // A ticked family excludes its own species: keep the family, drop the species.
-  let removed = 0;
-  const speciesKept = species.filter((id) => {
-    const clash = families.some((k) => master.families.get(k).ids.has(id));
-    if (clash) removed++;
-    return !clash;
-  });
-  if (removed) warnings.push(`${removed} rūšių, priklausančių pažymėtoms šeimoms, neįskaityta`);
+  const families = [];   // whole-family ticks are no longer part of the game
+  if (Array.isArray(data.families) && data.families.length) warnings.push(`Šeimų žymėjimo nebėra – ${data.families.length} šeimų neįskaityta`);
 
   const custom = [];
   const seenNames = new Set();
@@ -234,9 +221,14 @@ function parseSubmission(data) {
     const nm = String(c && typeof c === 'object' ? c.name : c).replace(/\s+/g, ' ').trim().slice(0, 60);
     if (!nm || seenNames.has(norm(nm))) continue;
     seenNames.add(norm(nm));
-    if (master.known.has(norm(nm))) warnings.push(`Pridėta rūšis „${nm}“ jau yra sąraše`);
-    custom.push({ name: nm });
+    const genus = master.genera.get(norm(nm));
+    if (!genus) { warnings.push(`„${nm}“ nėra sąrašo gentis – neįskaityta`); continue; }
+    custom.push({ name: genus });
   }
+
+  // A team's genus excludes its species.
+  const speciesKept = species.filter((id) => !custom.some((c) => c.name === genusOf(id)));
+  if (speciesKept.length < species.length) warnings.push(`${species.length - speciesKept.length} rūšių, priklausančių pridėtoms gentims, neįskaityta`);
 
   const loc = {};
   const keep = (key, item) => { const p = placeOf(item); if (p) loc[key] = p; };
@@ -350,7 +342,7 @@ function renderTeams() {
   }
   const table = el('table', 'teams-table');
   const head = el('tr');
-  [['Komanda', ''], ['Iš viso', 'num'], ['Rūšys', 'num'], ['Šeimos', 'num'], ['Pridėtos', 'num'], ['Įkelta', ''], ['Failas', ''], ['', '']]
+  [['Komanda', ''], ['Iš viso', 'num'], ['Rūšys', 'num'], ['Gentys', 'num'], ['Įkelta', ''], ['Failas', ''], ['', '']]
     .forEach(([t, c]) => head.append(el('th', c, t)));
   const thead = el('thead');
   thead.append(head);
@@ -379,7 +371,6 @@ function renderTeams() {
     tr.append(nameTd,
       el('td', 'num total-cell secret', String(teamTotal(t))),
       el('td', 'num secret', String(t.species.length)),
-      el('td', 'num secret', String(t.families.length)),
       el('td', 'num secret', String(t.custom.length)),
       timeCell(t),
       el('td', 'file', t.fileName));
@@ -405,8 +396,8 @@ function exportCsv() {
   const ranked = rankFinal(Object.values(teams).map((t) => ({ t, key: t.key, name: t.name, score: teamTotal(t) })));
   if (!ranked.length) { toast('Nėra ką eksportuoti'); return; }
   const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const rows = [['Vieta', 'Komanda', 'Iš viso', 'Rūšys', 'Šeimos', 'Pridėtos', 'Retumo taškai', 'Įkelta']];
-  for (const r of ranked) rows.push([r.place, r.t.name, r.score, r.t.species.length, r.t.families.length, r.t.custom.length, r.rarity, fmtTime(r.t.importedAt)]);
+  const rows = [['Vieta', 'Komanda', 'Iš viso', 'Rūšys', 'Gentys', 'Retumo taškai', 'Įkelta']];
+  for (const r of ranked) rows.push([r.place, r.t.name, r.score, r.t.species.length, r.t.custom.length, r.rarity, fmtTime(r.t.importedAt)]);
   const csv = '﻿' + rows.map((r) => r.map(esc).join(';')).join('\r\n');
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'lyderiu-lentele.csv');
   toast('Išsaugota: lyderiu-lentele.csv');
@@ -422,7 +413,7 @@ function exportPlaces() {
     };
     for (const s of t.species.map((id) => master.species.get(id)).sort((a, b) => a.idx - b.idx)) add('Rūšis', s.lt, s.la, s.id);
     for (const k of t.families) add('Šeima', master.families.get(k).name, '', k);
-    for (const c of t.custom) add('Pridėta', c.name, '', `own:${norm(c.name)}`);
+    for (const c of t.custom) add('Gentis', c.name, '', `own:${norm(c.name)}`);
   }
   if (rows.length === 1) { toast('Nėra ką eksportuoti'); return; }
   const esc = (v) => `"${String(v).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
@@ -536,6 +527,7 @@ function removeCustom(t, name) {
 
 function addSpecies(t, id) {
   const info = master.species.get(id);
+  if (t.custom.some((c) => c.name === genusOf(id))) { toast(`Komanda pridėjusi gentį ${genusOf(id)} – pirmiausia pašalinkite ją`); return; }
   if (t.species.includes(id)) { toast('Ši rūšis jau yra šios komandos sąraše'); return; }
   if (t.families.some((k) => master.families.get(k).ids.has(id))) {
     toast('Šios šeimos pažymėta visa šeima – pirmiausia pašalinkite šeimą');
@@ -553,7 +545,7 @@ function suggestionsFor(t, query) {
   if (!q) return [];
   const hits = [];
   for (const sp of master.species.values()) {
-    if (t.species.includes(sp.id)) continue;
+    if (t.species.includes(sp.id) || t.custom.some((c) => c.name === genusOf(sp.id))) continue;
     if (t.families.some((k) => master.families.get(k).ids.has(sp.id))) continue;
     const pos = Math.min(...[sp.nlt.indexOf(q), sp.nla.indexOf(q)].map((i) => (i < 0 ? 999 : i)));
     if (pos < 999) hits.push({ sp, pos });
@@ -624,7 +616,7 @@ function teamBody(t) {
     const s = master.species.get(id);
     list.append(birdRow(s.lt, s.la, 'Papildyta', 'org', () => removeSpecies(t, id), at(id)));
   }
-  for (const c of t.custom) list.append(birdRow(c.name, '', 'Pridėta', 'own', () => removeCustom(t, c.name), at(`own:${norm(c.name)}`)));
+  for (const c of t.custom) list.append(birdRow(c.name, '', 'Gentis', 'own', () => removeCustom(t, c.name), at(`own:${norm(c.name)}`)));
   for (const k of t.families) list.append(birdRow(master.families.get(k).name, '', 'Šeima', 'fam', () => removeFamily(t, k), at(k)));
   for (const id of spIds.filter((i) => !added.has(i))) {
     const s = master.species.get(id);
@@ -869,7 +861,7 @@ function showStep() {
   } else {
     const s = info.step;
     if (s.type === 'fam') nameEl.append(el('span', 'kind fam', 'Šeima'));
-    if (s.type === 'cus') nameEl.append(el('span', 'kind cus', 'Pridėta'));
+    if (s.type === 'cus') nameEl.append(el('span', 'kind cus', 'Gentis'));
     nameEl.append(document.createTextNode(s.title));
     nameEl.classList.toggle('long', s.title.length > 24);
     latinEl.textContent = s.sub;
@@ -925,7 +917,7 @@ function teamSheet(t) {
   const birds = [
     ...t.species.map((id) => master.species.get(id)).sort((a, b) => a.idx - b.idx).map((s) => [s.lt, s.la, s.id]),
     ...t.families.map((k) => [`Šeima ${master.families.get(k).name}`, '', k]),
-    ...t.custom.map((c) => [c.name, 'pridėta komandos', `own:${norm(c.name)}`]),
+    ...t.custom.map((c) => [c.name, 'gentis', `own:${norm(c.name)}`]),
   ];
   const rows = [['Nr.', 'Paukštis', 'Lotyniškas pavadinimas', 'LKS koordinatės', 'Pažymėta']];
   birds.forEach(([name, latin, key], i) => {
