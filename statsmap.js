@@ -5,6 +5,7 @@ const StatsMap = (() => {
   const box = document.createElement('section');
   box.className = 'stat-map';
   box.innerHTML = `<canvas></canvas><div class="map-legend"></div>
+    <button type="button" class="map-center">Centruoti</button>
     <div class="map-zoom"><button type="button" class="icon-btn" aria-label="Priartinti">+</button><button type="button" class="icon-btn" aria-label="Nutolinti">−</button></div>
     <div class="map-pop" hidden></div><div class="map-credit">© OpenStreetMap bendraautoriai</div>`;
   const cv = box.querySelector('canvas'), ctx = cv.getContext('2d'), legend = box.querySelector('.map-legend'), pop = box.querySelector('.map-pop');
@@ -141,6 +142,11 @@ const StatsMap = (() => {
     pop.style.left = `${x}px`; pop.style.top = `${y - 16}px`;
   }
 
+  const centre = () => { if (!D || !W) return; fit(); picked = null; redraw(); };
+  box.querySelector('.map-center').onclick = centre;
+  // Coming back from the list or another page (the map was not visible) starts centred again.
+  new IntersectionObserver(([e]) => { if (!e.isIntersecting) { view = null; picked = null; } else resize(); }).observe(box);
+
   // A click without dragging selects the nearest dot.
   cv.addEventListener('click', (e) => {
     if (moved >= 10 || !view) return;
@@ -187,7 +193,7 @@ const StatsMap = (() => {
       b.onclick = () => { if (off.has(t.key)) off.delete(t.key); else off.add(t.key); b.classList.toggle('off'); redraw(); };
       return b;
     }));
-    picked = null; pop.hidden = true;
+    picked = null; pop.hidden = true; view = null;       // opening the map always starts centred
     parent.replaceChildren(box);
     data().then(() => { resize(); redraw(); }).catch(() => { loading = null; legend.replaceChildren(el('span', '', 'Nepavyko įkelti žemėlapio')); });
   }
