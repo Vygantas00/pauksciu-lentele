@@ -928,8 +928,23 @@ function teamBirdLines() {
   return lines;
 }
 
+let statsMap = false;   // Statistika shows either the species list or the map
+
+function teamFinds() {
+  return Object.values(teams).sort((a, b) => collator.compare(a.name, b.name)).map((t) => {
+    const finds = [];
+    const add = (name, key) => { const p = (t.base.loc || {})[key]; if (p && p.lat !== null && p.lon !== null) finds.push({ name, lat: p.lat, lon: p.lon, x: p.x, y: p.y }); };
+    for (const id of t.species) add(master.species.get(id).lt, id);
+    for (const k of t.families) add(`Šeima ${master.families.get(k).name}`, k);
+    for (const c of t.custom) add(c.name, `own:${norm(c.name)}`);
+    return { key: t.key, name: t.name, finds };
+  });
+}
+
 function renderStats() {
   const box = $('stats');
+  $('statsMapBtn').textContent = statsMap ? 'Sąrašas' : 'Žemėlapis';
+  if (statsMap) { StatsMap.show(box, teamFinds()); return; }
   const birds = checkedSpecies();
   if (!birds.length) {
     box.replaceChildren(el('p', 'stats-empty', Object.keys(teams).length ? 'Nėra pažymėtų rūšių' : 'Importuokite komandų failus (Duomenys)'));
@@ -1047,6 +1062,7 @@ function init(data) {
   $('statsFsBtn').innerHTML = ICON_FULLSCREEN;
   $('statsFsBtn').addEventListener('click', toggleFullscreen);
   $('exportBirdsBtn').addEventListener('click', exportBirdList);
+  $('statsMapBtn').addEventListener('click', () => { statsMap = !statsMap; renderStats(); });
   $('prevBtn').addEventListener('click', (e) => { goto(cur - 1); if (e.detail) e.currentTarget.blur(); });
   $('nextBtn').addEventListener('click', (e) => { goto(cur + 1); if (e.detail) e.currentTarget.blur(); });
   $('backGhost').innerHTML = ICON_PREV;
