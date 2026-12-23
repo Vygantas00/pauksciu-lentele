@@ -97,6 +97,7 @@ const editCount = (t) => Object.values(t.edits).reduce((n, l) => n + l.length, 0
 
 function applyEdits(t) {
   const e = t.edits;
+  t.base.families = t.base.families.filter((k) => master.families.has(k));   // groups can change with a new list
   const removedSp = new Set(e.removedSpecies);
   const removedFam = new Set(e.removedFamilies);
   const removedCus = new Set(e.removedCustom);
