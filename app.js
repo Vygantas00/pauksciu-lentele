@@ -799,9 +799,30 @@ function relayout() {
     card.style.width = `${cardW}px`;
     card.style.height = `${cardH}px`;
   }
+  fitNames();
   placeCards();
   void board.offsetWidth;
   requestAnimationFrame(() => board.classList.remove('no-anim'));
+}
+
+// Long team names shrink to fit their card; very long ones also wrap to two lines.
+// Measured against the team's final score, so a name keeps one size through the whole show.
+const MIN_NAME_SCALE = 0.68;
+function fitNames() {
+  for (const [key, card] of cards) {
+    const name = card.querySelector('.name');
+    const score = card.querySelector('.score');
+    const shown = score.textContent;
+    score.textContent = pref.get(key)[steps.length];
+    name.classList.remove('two-lines');
+    name.style.fontSize = '';
+    const scale = name.clientWidth / name.scrollWidth;
+    if (scale < 1) {
+      name.style.fontSize = `${Math.max(scale * 0.985, MIN_NAME_SCALE)}em`;
+      name.classList.toggle('two-lines', name.scrollWidth > name.clientWidth);
+    }
+    score.textContent = shown;
+  }
 }
 
 function placeCards() {
@@ -1037,6 +1058,7 @@ document.addEventListener('fullscreenchange', () => {
   requestAnimationFrame(relayout);
 });
 window.addEventListener('resize', () => requestAnimationFrame(relayout));
+if (document.fonts) document.fonts.ready.then(() => relayout());   // name widths depend on the font
 
 function toggleHelp(show = $('help').hidden) {
   $('help').hidden = !show;
