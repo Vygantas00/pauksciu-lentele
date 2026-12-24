@@ -43,11 +43,32 @@ function plural(n, one, few, many) {
 const load = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; }
 };
-const save = (key, value) => {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* storage unavailable */ }
-};
+// `knownTeams` is what this window last read or wrote; if storage holds something else, another window changed it.
+const raw = (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } };
+let knownTeams = raw(TEAMS_KEY);
+let saveFailed = false;
+function saveTeams() {
+  try {
+    const text = JSON.stringify(teams);
+    localStorage.setItem(TEAMS_KEY, text);
+    knownTeams = text;
+    saveFailed = false;
+  } catch (e) { saveFailed = true; }
+  $('saveWarn').hidden = !saveFailed;
+}
+// A second open window takes over the changes instead of later overwriting them with its older copy.
+function syncTeams() {
+  if (saveFailed || raw(TEAMS_KEY) === knownTeams) return;
+  knownTeams = raw(TEAMS_KEY);
+  teams = sanitizeStored(load(TEAMS_KEY, {}));
+  hideToast();                    // its "Atšaukti" would bring back the older data
+  renderTeams();
+  renderAdjust();
+  rebuildBoard();
+}
 
 let toastTimer;
+function hideToast() { clearTimeout(toastTimer); $('toast').hidden = true; }
 // onUndo adds an "Atšaukti" button that reverts the change.
 function toast(message, onUndo) {
   const t = $('toast');
@@ -240,52 +261,82 @@ function parseSubmission(data) {
   const loc = {};
   const keep = (key, item) => { const p = placeOf(item); if (p) loc[key] = p; };
   const items = (v) => (Array.isArray(v) ? v.filter((i) => i && typeof i === 'object') : []);
-  for (const s of items(data.species)) keep(String(s.id), s);
-  for (const f of items(data.families)) keep(String(f.key), f);
-  for (const c of items(data.custom)) keep(`own:${norm(String(c.name).replace(/\s+/g, ' ').trim().slice(0, 60))}`, c);
+  // only for accepted entries, so a faulty file cannot fill the storage
+  for (const s of items(data.species)) if (master.species.has(String(s.id))) keep(String(s.id), s);
+  const genusKeys = new Set(custom.map((c) => `own:${norm(c.name)}`));
+  for (const c of items(data.custom)) {
+    const key = `own:${norm(String(c.name).replace(/\s+/g, ' ').trim().slice(0, 60))}`;
+    if (genusKeys.has(key)) keep(key, c);
+  }
 
   return { name, exportedAt, species: speciesKept, families, custom, loc, warnings };
+}
+
+const MAX_FILE = 5 * 1024 * 1024;   // a real team file is far below 1 MB
+const contentOf = (d) => JSON.stringify([d.species, d.custom, d.loc || {}]);
+
+// Which team a file belongs to when its name is already used. Identical data updates that team silently;
+// different data is always asked about, whatever the export times say (a phone's clock can be wrong).
+// Returns { name, existing } or null when the organiser cancels.
+function chooseTeam(parsed, when, fileName) {
+  const variants = [];
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? parsed.name : `${parsed.name} (${n})`;
+    const existing = teams[teamKey(name)];
+    if (!existing) { variants.push({ name }); break; }
+    variants.push({ name, existing });
+  }
+  const free = variants.pop();
+  if (!variants.length) return free;
+  const same = variants.find((v) => contentOf(v.existing.base) === contentOf(parsed));
+  if (same) return same;
+  const idsOf = (d) => [...d.species, ...d.custom.map((c) => c.name)];
+  for (const v of variants) {
+    const was = idsOf(v.existing.base), now = idsOf(parsed);
+    const added = now.filter((x) => !was.includes(x)).length, gone = was.filter((x) => !now.includes(x)).length;
+    // differences only, no totals: teams may be watching the screen
+    if (window.confirm(`Komanda „${v.existing.name}“ jau įkelta. Pakeisti jos duomenis failu „${fileName}“?\n\n`
+      + `Įkeltas failas sukurtas: ${fmtTime(v.existing.exportedAt)}\nNaujas failas sukurtas: ${fmtTime(when)}${when < v.existing.exportedAt ? ' (SENESNIS)' : ''}\n`
+      + `${added || gone ? `Naujame faile atsirado: ${added}, nebėra: ${gone}` : 'Paukščiai tie patys, skiriasi tik vietos arba laikai.'}\n\nJei tai kita komanda tuo pačiu pavadinimu, spauskite „Atšaukti“.`)) return v;
+  }
+  return window.confirm(`Ar tai kita komanda tuo pačiu pavadinimu?\n\nGerai – įkelti kaip „${free.name}“.\nAtšaukti – šio failo neįkelti.`) ? free : null;
 }
 
 async function importFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return;
+  hideToast();   // an older "Atšaukti" would also undo this import
   const lines = [];
   for (const file of files) {
     try {
+      if (file.size > MAX_FILE) throw new Error('Failas per didelis – tai ne komandos failas');
       const parsed = parseSubmission(await readSubmission(file));
-      const key = teamKey(parsed.name);
-      const existing = teams[key];
       const when = parsed.exportedAt ?? file.lastModified ?? Date.now();
-      if (existing && existing.exportedAt && when < existing.exportedAt) {
-        lines.push({ level: 'warn', file: file.name, text: `Praleista: ${parsed.name} – jau įkeltas naujesnis failas` });
-        continue;
-      }
-      if (existing && existing.name !== parsed.name) {
-        lines.push({ level: 'warn', file: file.name, text: `Pavadinimas „${parsed.name}“ sutapo su jau esama komanda „${existing.name}“ (didžiosios raidės ir diakritikai nesvarbūs) – duomenys pakeisti` });
-      }
-      // A different file under an existing name may be another team with the same name: ask first.
-      const incoming = JSON.stringify([parsed.species, parsed.custom, parsed.loc]);
-      if (existing && incoming !== JSON.stringify([existing.base.species, existing.base.custom, existing.base.loc || {}])
-        && !window.confirm(`Komanda „${existing.name}“ jau įkelta.\n\nPakeisti jos duomenis failu „${file.name}“?\n\nJei tai kita komanda tuo pačiu pavadinimu, spauskite „Atšaukti“.`)) {
+      const target = chooseTeam(parsed, when, file.name);
+      if (!target) {
         lines.push({ level: 'warn', file: file.name, text: `Praleista: ${parsed.name} – tokia komanda jau įkelta` });
         continue;
       }
+      const { name, existing } = target;
+      const key = teamKey(name);
+      if (existing && existing.name !== name) {
+        lines.push({ level: 'warn', file: file.name, text: `Pavadinimas „${name}“ sutapo su jau esama komanda „${existing.name}“ (didžiosios raidės ir diakritikai nesvarbūs) – duomenys pakeisti` });
+      }
       teams[key] = {
-        key, name: parsed.name, exportedAt: when, importedAt: existing?.importedAt || Date.now(), fileName: file.name,
+        key, name, exportedAt: when, importedAt: existing?.importedAt || Date.now(), fileName: file.name,
         base: { species: parsed.species, families: parsed.families, custom: parsed.custom, loc: parsed.loc },
         edits: existing ? existing.edits : emptyEdits(),       // the organiser's corrections stay on top of the new file
         species: [], families: [], custom: [], warnings: parsed.warnings,
       };
       applyEdits(teams[key]);
+      saveTeams();   // after every file, so a problem with a later one loses nothing
       const kept = existing && hasEdits(existing) ? ` · išsaugota taisymų: ${editCount(existing)}` : '';
-      lines.push({ level: 'ok', file: file.name, text: `${existing ? 'Atnaujinta' : 'Importuota'}: ${parsed.name}${kept}`, value: teamTotal(teams[key]) });
+      lines.push({ level: 'ok', file: file.name, text: `${existing ? 'Atnaujinta' : 'Importuota'}: ${name}${kept}`, value: teamTotal(teams[key]) });
       for (const w of parsed.warnings) lines.push({ level: 'warn', file: file.name, text: w });
     } catch (e) {
       lines.push({ level: 'error', file: file.name, text: e.message || 'Nepavyko perskaityti failo' });
     }
   }
-  save(TEAMS_KEY, teams);
   renderTeams();
   renderAdjust();
   rebuildBoard();
@@ -336,7 +387,7 @@ function timeCell(t) {
     const ms = new Date(input.value).getTime();
     if (Number.isNaN(ms) || (t.importedAt && ms === new Date(local(t.importedAt)).getTime())) return;
     const was = t.importedAt;
-    const apply = (v) => { t.importedAt = v; save(TEAMS_KEY, teams); renderTeams(); rebuildBoard(); };
+    const apply = (v) => { t.importedAt = v; saveTeams(); renderTeams(); rebuildBoard(); };
     apply(ms);
     toast(`Laikas pakeistas: ${t.name}`, () => apply(was));
   };
@@ -445,7 +496,7 @@ function fmtDate(ms) {
 const snapshot = () => JSON.stringify(teams);
 
 function refreshAll() {
-  save(TEAMS_KEY, teams);
+  saveTeams();
   renderTeams();
   renderAdjust();
   rebuildBoard();
@@ -505,7 +556,7 @@ let refocusTeam = null;
 
 function commitEdits(t) {
   applyEdits(t);
-  save(TEAMS_KEY, teams);
+  saveTeams();
   renderTeams();
   renderAdjust();
   rebuildBoard();
@@ -527,8 +578,9 @@ const without = (list, v) => list.filter((x) => x !== v);
 function removeSpecies(t, id) {
   const info = master.species.get(id);
   editTeam(t, `Pašalinta iš ${t.name}: ${info.lt}`, (e) => {
-    if (e.addedSpecies.includes(id)) e.addedSpecies = without(e.addedSpecies, id);
-    else e.removedSpecies.push(id);
+    // a re-imported file may hold a bird the organiser had added by hand: both places must agree
+    e.addedSpecies = without(e.addedSpecies, id);
+    if (t.base.species.includes(id) && !e.removedSpecies.includes(id)) e.removedSpecies.push(id);
   });
 }
 
@@ -550,8 +602,8 @@ function addSpecies(t, id) {
   }
   refocusTeam = t.key;
   editTeam(t, `Pridėta komandai ${t.name}: ${info.lt}`, (e) => {
-    if (e.removedSpecies.includes(id)) e.removedSpecies = without(e.removedSpecies, id);   // it was removed earlier: restore
-    else if (!t.base.species.includes(id)) e.addedSpecies.push(id);
+    e.removedSpecies = without(e.removedSpecies, id);   // it may have been removed earlier
+    if (!t.base.species.includes(id) && !e.addedSpecies.includes(id)) e.addedSpecies.push(id);
   });
 }
 
@@ -1101,6 +1153,15 @@ document.addEventListener('drop', (e) => {
   }
 });
 
+// Data a team copied as text ("Kopijuoti duomenis") can be pasted on the Duomenys page.
+document.addEventListener('paste', (e) => {
+  if ($('page-import').hidden || e.target.closest?.('input, textarea')) return;
+  const text = (e.clipboardData?.getData('text') || '').trim();
+  if (!text.startsWith('{')) return;
+  e.preventDefault();
+  importFiles([new File([text], 'įklijuota.json', { type: 'application/json' })]);
+});
+
 // ---------------------------------------------------------------- init
 function init(data) {
   indexMaster(data);
@@ -1166,6 +1227,12 @@ function init(data) {
 
   renderTeams();
   renderAdjust();
+  window.addEventListener('storage', syncTeams);
+  window.addEventListener('focus', syncTeams);
+  window.addEventListener('pageshow', syncTeams);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncTeams(); });
+  try { localStorage.setItem('lb.test', '1'); localStorage.removeItem('lb.test'); } catch (e) { saveFailed = true; $('saveWarn').hidden = false; }
+
   showPage('import');                 // the app always opens on the Duomenys page
   rebuildBoard();
 }

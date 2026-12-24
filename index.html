@@ -15,10 +15,12 @@
     <!-- Page 1: import -->
     <section class="page" id="page-import" hidden>
       <div class="page-inner">
+        <p id="saveWarn" class="save-warn" role="alert" hidden>Duomenys neišsaugomi šiame kompiuteryje! Neuždarykite programos ir spauskite „Išsaugoti kopiją“.</p>
         <div id="drop" class="drop">
           <p class="drop-title">Nutempkite komandų ZIP failus čia</p>
           <p class="drop-or">arba</p>
           <button id="pickBtn" class="btn" type="button">Importuoti failus</button>
+          <p class="drop-paste">Jei komanda atsiuntė duomenis tekstu, nukopijuokite jį ir įklijuokite čia (Ctrl+V)</p>
           <input id="fileInput" type="file" multiple accept=".zip,.json,application/zip,application/json" hidden>
         </div>
 

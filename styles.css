@@ -162,6 +162,9 @@ body.dragging .drop { border-color: var(--accent); background: var(--tint); }
 .drop-title { margin: 0; font-size: 26px; font-weight: 500; letter-spacing: -.01em; }
 .drop-or { margin: 10px 0; color: var(--muted); font-family: var(--sans); font-size: 14px; }
 
+.drop-paste { margin: 14px 0 0; font: 13px var(--sans); color: var(--muted); }
+.save-warn { margin: 0 0 20px; padding: 14px 18px; border-radius: 12px; background: var(--bad); color: #fff; font: 600 16px/1.35 var(--sans); }
+
 .report {
   margin-top: 22px;
   border: 1px solid var(--line);

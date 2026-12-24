@@ -50,8 +50,8 @@ const StatsMap = (() => {
     ['mid','#aaa393',1.8,0], ['major','#a39a86',2.6,0]];
 
   function draw() {
+    frame = 0;             // first: otherwise a call while the map is hidden blocks every later drawing
     if (!view) return;
-    frame = 0;
     const dpr = devicePixelRatio || 1, { s, x, y } = view;
     ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,cv.width,cv.height);
     ctx.setTransform(dpr*s, 0, 0, dpr*s, dpr*(W/2 - x*s), dpr*(H/2 - y*s));
@@ -116,10 +116,6 @@ const StatsMap = (() => {
   });
   function up(e) {
     if (!ptr.delete(e.pointerId) || ptr.size) return;
-    if (e.type === 'pointerup' && !multi && moved < 10) {
-      const [lat, lon] = toGeo(view.x + (e.clientX - W/2)/view.s, view.y + (e.clientY - H/2)/view.s);
-      draft = { lat, lon }; panel(); redraw();
-    }
     save();
   }
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
